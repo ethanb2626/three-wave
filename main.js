@@ -1,4 +1,4 @@
-// Dotted Ocean — Occlusion (brighter)
+// Dotted Ocean — Occlusion (brighter) + Cursor Ripple
 import * as THREE from "https://esm.sh/three@0.160.0";
 
 /* ===== look knobs ===== */
@@ -21,6 +21,15 @@ const LOOP_SEC = 12;
 const OCTAVES  = 6;
 const AMP_MIN = 0.04, AMP_MAX = 0.18;
 const FREQ_MIN = 0.45, FREQ_MAX = 1.7;
+
+/* === Cursor ripple knobs (simple + subtle) === */
+const MOUSE_AMP    = 0.14;   // extra height at cursor (world units)
+const MOUSE_FREQ   = 3.2;    // waves per world unit
+const MOUSE_SPEED  = 0.35;   // how fast the ripple travels outward
+const MOUSE_RADIUS = 1.15;   // influence radius in world units
+const MOUSE_SMOOTH = 0.12;   // 0..1 (higher = snappier)
+const MOUSE_MIN_ALPHA = 1e-3; // cut tiny work far away
+/* ============================================ */
 
 /* renderer / scene / camera */
 const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
@@ -84,8 +93,8 @@ function makeWaveLayer({color, size, opacity, depthOffset=0, fogFade=1.0, mode="
     transparent: true,
     opacity,
     depthTest: true,
-    depthWrite: mode === "near",          // near layer writes depth
-    alphaTest: mode === "near" ? 0.25 : 0.0, // lower threshold → brighter cores kept
+    depthWrite: mode === "near",              // near layer writes depth
+    alphaTest: mode === "near" ? 0.25 : 0.0,  // lower threshold → brighter cores kept
     blending: THREE.AdditiveBlending
   });
 
@@ -125,13 +134,58 @@ for (let k=0;k<OCTAVES;k++){
   });
 }
 const breath = (th)=> 1.0 + 0.08*Math.sin(th*2.0 + 0.3) + 0.04*Math.cos(th*3.0 + 1.1);
-function heightAt(x, z, th){
+function baseHeightAt(x, z, th){
   let y=0.0, br=breath(th);
   for(const w of waves){
     const ph = w.a*Math.sin(th) + w.b*Math.cos(th);
     y += Math.sin(w.kx*x + w.kz*z + ph) * w.amp * br;
   }
   return y;
+}
+
+/* === Cursor → world (x,z) on y=0 plane === */
+const raycaster = new THREE.Raycaster();
+const ndc = new THREE.Vector2();
+const plane = new THREE.Plane(new THREE.Vector3(0,1,0), 0); // y=0 plane
+const targetMouse = new THREE.Vector2(0,0); // world xz
+const mouse = new THREE.Vector2(0,0);       // smoothed world xz
+
+function setMouseFromEvent(e){
+  ndc.x =  (e.clientX / innerWidth) * 2 - 1;
+  ndc.y = -(e.clientY / innerHeight) * 2 + 1;
+  raycaster.setFromCamera(ndc, camera);
+  const hit = new THREE.Vector3();
+  if (raycaster.ray.intersectPlane(plane, hit)) {
+    targetMouse.set(hit.x, hit.z);
+  }
+}
+window.addEventListener('pointermove', setMouseFromEvent, { passive: true });
+// touch support
+window.addEventListener('touchmove', (e)=>{
+  const t = e.touches[0];
+  if (!t) return;
+  setMouseFromEvent({ clientX: t.clientX, clientY: t.clientY });
+}, { passive: true });
+
+/* === Cursor ripple contribution === */
+const MOUSE_SHARP = 1.0 / (MOUSE_RADIUS * MOUSE_RADIUS); // Gaussian falloff
+
+function cursorHeightAt(x, z, th){
+  const dx = x - mouse.x;
+  const dz = z - mouse.y;
+  const d2 = dx*dx + dz*dz;
+  // quick reject far points
+  const alpha = Math.exp(-d2 * MOUSE_SHARP);
+  if (alpha < MOUSE_MIN_ALPHA) return 0.0;
+
+  // radial traveling wave centered at cursor
+  const d = Math.sqrt(d2);
+  const phase = d * MOUSE_FREQ - th * (2.0*Math.PI) * MOUSE_SPEED;
+  return Math.sin(phase) * MOUSE_AMP * alpha;
+}
+
+function heightAt(x, z, th){
+  return baseHeightAt(x, z, th) + cursorHeightAt(x, z, th);
 }
 
 /* update */
@@ -166,6 +220,10 @@ addEventListener("resize", () => {
 /* loop */
 renderer.setAnimationLoop((ms) => {
   const th = (ms/1000) * (2*Math.PI/LOOP_SEC);
+
+  // smooth mouse toward target for organic feel
+  mouse.lerp(targetMouse, MOUSE_SMOOTH);
+
   updateLayer(nearLayer, th);
   updateLayer(farLayer,  th * 0.98);
   renderer.render(scene, camera);
